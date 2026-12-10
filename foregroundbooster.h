@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2020 Henri Chain <henri.chain@enioka.com>
+// SPDX-FileCopyrightText: 2026 Elia Chiesa <e.chiesa73@gmail.com>
 //
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
@@ -7,6 +8,8 @@
 #include "boostersettings.h"
 #include <QHash>
 #include <QObject>
+#include <QSet>
+#include <QStringList>
 #include <tasksmodel.h>
 #include <KApplicationScope>
 
@@ -29,6 +32,13 @@ private:
     uint m_currentPid;
     QString m_currentAppid;
     QHash<uint, KApplicationScope *> m_appsByPid;
+
+   // Writes the guard into the unit's cgroup and into every intermediate slice
+   // below app.slice, so the effective protection is not capped at 0.
+   void applyDeviceMemoryLow(KApplicationScope *app, const CGroupDeviceMemoryLimitList &limits);
+   bool writeGuardChain(KApplicationScope *app, const CGroupDeviceMemoryLimitList &limits);
+
+   QSet<QString> m_guardedSlices;
 
    CGroupDeviceMemoryLimitList m_boostedGPUMemoryLimit;
    CGroupDeviceMemoryLimitList m_nonBoostedGPUMemoryLimit;
