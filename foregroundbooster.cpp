@@ -12,11 +12,29 @@
 using namespace TaskManager;
 
 namespace {
+// A cgroup only gets a dmem.low file once the dmem controller is enabled in its
+// parent's cgroup.subtree_control. app.slice has it, but a freshly created
+// app-<id>.slice starts empty and dmemcg-booster enables it a second or so
+// later -- long enough for a game's first window to be focused already.
+void enableDmemController(const QString &cgroupDir)
+{
+    QFile file(cgroupDir + QStringLiteral("/cgroup.subtree_control"));
+    if (!file.open(QIODevice::WriteOnly)) {
+        return; // not ours to enable: leave it to whoever owns it
+    }
+    file.write(QByteArrayLiteral("+dmem"));
+}
+
 // Write one dmem.low guard (a line per GPU region) into a single cgroup.
 bool writeDmemLow(const QString &cgroupDir, const CGroupDeviceMemoryLimitList &limits)
 {
     if (cgroupDir.isEmpty()) {
         return false;
+    }
+
+    const auto slash = cgroupDir.lastIndexOf(QLatin1Char('/'));
+    if (slash > 0) {
+        enableDmemController(cgroupDir.left(slash));
     }
 
     QFile file(cgroupDir + QStringLiteral("/dmem.low"));
@@ -92,6 +110,10 @@ ForegroundBooster::ForegroundBooster(QObject *parent)
    connect(m_tasksModel, &TasksModel::countChanged, this, &ForegroundBooster::onActiveWindowChanged);
    connect(m_tasksModel, &TasksModel::rowsAboutToBeRemoved, this, &ForegroundBooster::onWindowRemoved);
 
+   m_retryTimer.setSingleShot(true);
+   m_retryTimer.setInterval(300);
+   connect(&m_retryTimer, &QTimer::timeout, this, &ForegroundBooster::retryDeviceMemoryLow);
+
     CGroupDeviceMemoryLimit limit;
 
     std::ifstream capacityStream = std::ifstream("/sys/fs/cgroup/dmem.capacity");
@@ -123,9 +145,24 @@ ForegroundBooster::~ForegroundBooster()
 // 0 by that slice -- protection that does not exist for app-vs-app reclaim.
 void ForegroundBooster::applyDeviceMemoryLow(KApplicationScope *app, const CGroupDeviceMemoryLimitList &limits)
 {
-    if (app != nullptr) {
-        writeGuardChain(app, limits);
+    if (app == nullptr) {
+        return;
     }
+
+    m_retryTimer.stop();
+    m_retryApp = nullptr;
+    m_retryAttempt = 0;
+
+    if (writeGuardChain(app, limits)) {
+        return;
+    }
+
+    // The guard could not be written yet (a brand new cgroup whose dmem files
+    // are still materialising); try again shortly instead of leaving the focused
+    // app unprotected until the next focus change.
+    m_retryApp = app;
+    m_retryLimits = limits;
+    m_retryTimer.start();
 }
 
 bool ForegroundBooster::writeGuardChain(KApplicationScope *app, const CGroupDeviceMemoryLimitList &limits)
@@ -154,6 +191,24 @@ bool ForegroundBooster::writeGuardChain(KApplicationScope *app, const CGroupDevi
     m_guardedSlices = slices;
 
     return ok;
+}
+
+void ForegroundBooster::retryDeviceMemoryLow()
+{
+    if (m_retryApp.isNull()) {
+        return;
+    }
+    if (++m_retryAttempt > 10) {
+        qWarning() << "Giving up on the dmem.low guard for" << m_retryApp->id() << "after" << m_retryAttempt - 1
+                   << "retries";
+        m_retryApp = nullptr;
+        return;
+    }
+    if (writeGuardChain(m_retryApp, m_retryLimits)) {
+        m_retryApp = nullptr;
+        return;
+    }
+    m_retryTimer.start();
 }
 
 void ForegroundBooster::onWindowRemoved(const QModelIndex &parent, int first, int last)

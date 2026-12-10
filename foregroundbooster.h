@@ -8,8 +8,10 @@
 #include "boostersettings.h"
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QStringList>
+#include <QTimer>
 #include <tasksmodel.h>
 #include <KApplicationScope>
 
@@ -37,7 +39,12 @@ private:
    // below app.slice, so the effective protection is not capped at 0.
    void applyDeviceMemoryLow(KApplicationScope *app, const CGroupDeviceMemoryLimitList &limits);
    bool writeGuardChain(KApplicationScope *app, const CGroupDeviceMemoryLimitList &limits);
+   void retryDeviceMemoryLow();
 
+   QPointer<KApplicationScope> m_retryApp;
+   CGroupDeviceMemoryLimitList m_retryLimits;
+   int m_retryAttempt = 0;
+   QTimer m_retryTimer;
    QSet<QString> m_guardedSlices;
 
    CGroupDeviceMemoryLimitList m_boostedGPUMemoryLimit;
